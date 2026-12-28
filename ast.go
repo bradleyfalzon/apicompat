@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
-	"strings"
 )
 
 // The different declaration messages the package can generate.
@@ -467,9 +466,7 @@ func (c DeclChecker) exprEqual(before, after ast.Expr) bool {
 	return types.TypeString(btype, nil) == types.TypeString(atype, nil)
 }
 
-// exprInterfaceType returns a *ast.InterfaceType given an interface type using
-// the worst possible method. It's used to determine whether two interfaces
-// are compatible based on function parameters/results.
+// exprInterfaceType reconstructs the interface syntax for method comparison.
 func exprInterfaceType(uses map[*ast.Ident]types.Object, expr ast.Expr) (*ast.InterfaceType, error) {
 	var sel *ast.Ident
 	switch etype := expr.(type) {
@@ -493,21 +490,18 @@ func exprInterfaceType(uses map[*ast.Ident]types.Object, expr ast.Expr) (*ast.In
 		return nil, errors.New("could not find interface in uses")
 	}
 
-	// obj is: *types.TypeName, string: type io.Writer interface{Write(p []byte) (n int, err error)}
-
-	// Remove the package name from the source in order to parse valid program,
-	// this could be io (for io.Writer) or golang.org/x/net/context, if it's in
-	// universe scope, it's nil
-	src := obj.String()
-	if obj.Pkg() != nil {
-		src = strings.Replace(src, fmt.Sprintf("type %s.", obj.Pkg().Path()), "type ", 1)
-	}
-	src = fmt.Sprintf("package expr\n%s", src)
-
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "", src, 0)
+	// The default type string includes import paths in method signatures.
+	// Use package names so the parser sees valid Go selectors.
+	src := types.TypeString(obj.Type().Underlying(), func(pkg *types.Package) string {
+		return pkg.Name()
+	})
+	parsed, err := parser.ParseExpr(src)
 	if err != nil {
 		return nil, fmt.Errorf("%s parsing: %s", err, src)
 	}
-	return file.Decls[0].(*ast.GenDecl).Specs[0].(*ast.TypeSpec).Type.(*ast.InterfaceType), nil
+	iface, ok := parsed.(*ast.InterfaceType)
+	if !ok {
+		return nil, fmt.Errorf("expected interface, got %s", src)
+	}
+	return iface, nil
 }
